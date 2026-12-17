@@ -1,0 +1,13 @@
+{
+  "name": "softphys",
+  "version": "0.1.0",
+  "description": "Motor de cuerpos blandos 2D (XPBD) con núcleo en WASM y playground",
+  "private": true,
+  "scripts": {
+    "wasm": "cd wasm && npx asc kernel.ts -o kernel.wasm -O3 --noAssert --runtime stub --initialMemory 80 --maximumMemory 400",
+    "build": "python3 build.py",
+    "test": "node tests.js",
+    "bench": "node bench2.js"
+  },
+  "devDependencies": { "assemblyscript": "^0.28.21" }
+}

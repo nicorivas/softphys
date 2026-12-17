@@ -1,0 +1,6 @@
+node_modules/
+cpuprof/
+index.html
+shot_*.html
+sc_*.png
+*.cpuprofile
