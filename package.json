@@ -7,7 +7,12 @@
     "wasm": "cd wasm && npx asc kernel.ts -o kernel.wasm -O3 --noAssert --runtime stub --initialMemory 80 --maximumMemory 400",
     "build": "python3 build.py",
     "test": "node tests.js",
-    "bench": "node bench2.js"
+    "bench": "node bench2.js",
+    "wasm3d": "cd wasm && npx asc kernel3d.ts -o kernel3d.wasm -O3 --noAssert --runtime stub --initialMemory 1 --maximumMemory 2000",
+    "build3d": "python3 build3d.py",
+    "bench3d": "node t3_bench.js"
   },
-  "devDependencies": { "assemblyscript": "^0.28.21" }
+  "devDependencies": {
+    "assemblyscript": "^0.28.21"
+  }
 }

@@ -26,22 +26,55 @@ function template(N, K) {
 class World3 {
   constructor(o = {}) {
     this.g = [0, 0, -20]; this.substeps = o.substeps || 6; this.iters = o.iters || 3; this.skin = 0.004; this.adj = 0.05;
-    this.maxCorr = 0.2; this.vmax = 60; this.vmaxPost = 40; this.cell = 1.0; this.sleepOn = true; this.sleepV = 0.35; this.sleepT = 0.5;
+    this.maxCorr = 0.2; this.vmax = 60; this.vmaxPost = 40; this.margin = 0.15; this.cell = 0.5; /* se ajusta al radio de contacto mayor en addBall */ this.sleepOn = true; this.sleepV = 0.35; this.sleepT = 0.5;
     this.N = o.N || 32; this.K = o.K || 5; this.rpFrac = o.rpFrac || 0.38;
     this.n = 0; this.bodies = []; this.colliders = []; this.nextId = 1; this.time = 0; this.pairs = new Map(); this.grab = null;
-    const P = CAP_P, F = () => new Float64Array(P);
-    this.x = F(); this.y = F(); this.z = F(); this.px = F(); this.py = F(); this.pz = F(); this.vx = F(); this.vy = F(); this.vz = F(); this.w = F(); this.rad = F();
-    this.qx = F(); this.qy = F(); this.qz = F(); this.elam = new Float64Array(CAP_P * 4); this.ne = 0; this.bid = new Int32Array(P);
-    this.ccap = 200000; const C = this.ccap; this.ci = new Int32Array(C); this.cj = new Int32Array(C); this.cnx = new Float64Array(C); this.cny = new Float64Array(C); this.cnz = new Float64Array(C); this.cd = new Float64Array(C);
-    this.cl = new Float64Array(C); this.cfx = new Float64Array(C); this.cfy = new Float64Array(C); this.cfz = new Float64Array(C); this.nc = 0;
-    this.TS = 1 << 15; this.cs = new Int32Array(this.TS + 1); this.cf = new Int32Array(this.TS); this.order = new Int32Array(P); this.pcell = new Int32Array(P);
+    this._alloc(o);
     this.sd = { d: 0, nx: 0, ny: 0, nz: 1 };
     this.stats = { contacts: 0, ke: 0, ms: 0, maxOverlap: 0 };
   }
+  /* ---------- memoria: vistas dentro del WASM si hay núcleo libre; si no, arreglos JS ---------- */
+  _alloc(o) {
+    const P = CAP_P, E = CAP_P * 4, C = 200000, TS = 1 << 15, MB = 2048, F = Float64Array, I = Int32Array;
+    this.ne = 0; this.ccap = C; this.TS = TS; this.MB = MB; this.HFCAP = 600000; this.hfn = 0; this.nCol = 0;
+    const K = (o.wasm !== false && KERNEL && !KERNEL.owner) ? KERNEL : null; this.k = K;
+    const spec = [['x',F,P],['y',F,P],['z',F,P],['px',F,P],['py',F,P],['pz',F,P],['vx',F,P],['vy',F,P],['vz',F,P],['w',F,P],['rad',F,P],['qx',F,P],['qy',F,P],['qz',F,P],['elam',F,E],
+      ['bid',I,P],['ei',I,E],['ej',I,E],['er',F,E],
+      ['ci',I,C],['cj',I,C],['cnx',F,C],['cny',F,C],['cnz',F,C],['cd',F,C],['cl',F,C],['cfx',F,C],['cfy',F,C],['cfz',F,C],
+      ['cs',I,TS + 1],['cf',I,TS],['order',I,P],['pcell',I,P],
+      ['bstart',I,MB],['bcount',I,MB],['balive',I,MB],['basleep',I,MB],['bes',I,MB],['bne',I,MB],
+      ['brs',F,MB],['binfl',F,MB],['bedgec',F,MB],['bpressc',F,MB],['bbeta',F,MB],['bdamp',F,MB],['bfric',F,MB],['bla',F,MB],['bqr',F,MB * 4],['bfc',F,MB * 3],['bfm',F,MB],['bfi',F,MB],['bdc',F,MB * 6],
+      ['ctype',I,64],['cpar',F,64 * 16],['hf',F,K ? this.HFCAP : 1],['ux',F,256],['uy',F,256],['uz',F,256],['pp',F,64],['vi',I,K ? 400000 : 1],['vj',I,K ? 400000 : 1],['bx',F,K ? P : 1],['by',F,K ? P : 1],['bz',F,K ? P : 1]];
+    if (K) {
+      let off = 4096; const offs = spec.map(([, T, n]) => { const a = off; off += (n * T.BYTES_PER_ELEMENT + 7) & ~7; return a; });
+      const have = K.memory.buffer.byteLength, need = off; if (need > have) K.memory.grow(Math.ceil((need - have) / 65536));
+      new Uint8Array(K.memory.buffer, 4096, need - 4096).fill(0);
+      const tab = new Int32Array(K.memory.buffer, 256, 64);
+      spec.forEach(([name, T, n], i) => { this[name] = new T(K.memory.buffer, offs[i], n); tab[i] = offs[i]; });
+      K.bind(); K.owner = this;
+    } else for (const [name, T, n] of spec) this[name] = (name.startsWith('b') && name !== 'bid' || name === 'ctype' || name === 'cpar' || name === 'hf' || name === 'pp' || name === 'vi' || name === 'vj' || name === 'bx' || name === 'by' || name === 'bz') ? null : new T(n);
+    if (!K) { this.bodiesJs = true; }
+  }
+  dispose() { if (this.k && this.k.owner === this) { this.k.owner = null; } this.k = null; }
+  _wc(c, i) { const p = this.cpar, o = i * 16; this.ctype[i] = c.type; p[o + 15] = c.fr;
+    if (c.type === 0) { p[o] = c.nx; p[o + 1] = c.ny; p[o + 2] = c.nz; p[o + 3] = c.d; }
+    else if (c.type === 1) { p[o] = c.cx; p[o + 1] = c.cy; p[o + 2] = c.cz; p[o + 3] = c.r; }
+    else if (c.type === 2) { p[o] = c.cx; p[o + 1] = c.cy; p[o + 2] = c.cz; p[o + 3] = c.hx; p[o + 4] = c.hy; p[o + 5] = c.hz; p[o + 6] = c.ca; p[o + 7] = c.sa; }
+    else if (c.type === 3) { p[o] = c.ax; p[o + 1] = c.ay; p[o + 2] = c.az; p[o + 3] = c.bx; p[o + 4] = c.by; p[o + 5] = c.bz; p[o + 6] = c.r; }
+    else { if (this.hfn + c.h.length > this.HFCAP) throw new Error('SoftPhys3D: mapa de alturas demasiado grande'); this.hf.set(c.h, this.hfn); p[o] = c.x0; p[o + 1] = c.y0; p[o + 2] = c.nx; p[o + 3] = c.ny; p[o + 4] = c.cell; p[o + 5] = this.hfn; this.hfn += c.h.length; } }
+  _pushCol(c) { if (this.colliders.length >= 64) throw new Error('SoftPhys3D: máximo 64 colisionadores'); this.colliders.push(c); if (this.k) this._wc(c, this.colliders.length - 1); return c; }
+  _syncW() {
+    const p = this.pp, bs = this.bodies, S = this.substeps; p[0] = this.g[0]; p[1] = this.g[1]; p[2] = this.g[2]; p[3] = this.iters; p[4] = this.skin; p[5] = this.adj; p[6] = this.maxCorr; p[7] = this.vmax; p[8] = this.vmaxPost; p[9] = this.cell;
+    p[10] = bs.length; p[11] = this.n; p[12] = this.colliders.length; p[13] = this.TS; p[23] = this.ccap; p[24] = 1; p[25] = 400000; p[26] = this.margin;
+    const g = this.grab; if (g && g.body.alive) { p[16] = 1; p[17] = g.body.idx; p[18] = g.idx; p[19] = g.tx; p[20] = g.ty; p[21] = g.tz; p[22] = g.k; } else p[16] = 0;
+    for (let i = 0; i < bs.length; i++) { const b = bs[i], m = b.mat; this.balive[i] = b.alive ? 1 : 0; this.basleep[i] = b.asleep ? 1 : 0; this.bedgec[i] = m.edgeC; this.bpressc[i] = m.pressC; this.bbeta[i] = 1 - Math.pow(1 - Math.min(0.999, m.shapeK), 1 / S); this.bdamp[i] = m.damp; this.bfric[i] = m.friction; this.binfl[i] = b.inflate; }
+    for (let c = 0; c < this.colliders.length; c++) this.cpar[c * 16 + 15] = this.colliders[c].fr;
+  }
+
   /* ---------- creación ---------- */
   addBall(x, y, z, R = 1, mat, color = 0) {
-    const T = template(this.N, this.K), N = T.N, rp = R * this.rpFrac, Rs = R - rp; if (this.n + N > CAP_P) throw new Error('SoftPhys3D: capacidad agotada');
-    const m = Object.assign({}, DEFAULT_MAT, mat || {}), s = this.n; this.n += N;
+    const T = template(this.N, this.K), N = T.N, rp = R * this.rpFrac, Rs = R - rp; if (N > 256) throw new Error('SoftPhys3D: N máximo 256'); if (this.n + N > CAP_P) throw new Error('SoftPhys3D: capacidad agotada');
+    const m = Object.assign({}, DEFAULT_MAT, mat || {}), s = this.n; this.n += N; this.cell = Math.max(this.cell, 2 * rp + this.skin + this.adj + this.margin + 0.01);
     const M = m.density * 4 / 3 * Math.PI * R * R * R, wp = N / M;
     const b = { id: this.nextId++, idx: this.bodies.length, start: s, count: N, R, rp, Rs, mat: m, color, alive: true, asleep: false, sleepAcc: 0, wp, M, edges: T.edges, rest: T.edges.map(e => e[2] * Rs),
       cx: x, cy: y, cz: z, qr: [0, 0, 0, 1], nTouch: 0, onSolid: false, age: 0, L: null, la: 0, inflate: 1 };
@@ -49,15 +82,16 @@ class World3 {
       this.qx[i] = p[0] * Rs; this.qy[i] = p[1] * Rs; this.qz[i] = p[2] * Rs;
       this.x[i] = this.px[i] = x + this.qx[i]; this.y[i] = this.py[i] = y + this.qy[i]; this.z[i] = this.pz[i] = z + this.qz[i];
       this.vx[i] = this.vy[i] = this.vz[i] = 0; this.w[i] = wp; this.rad[i] = rp; this.bid[i] = b.idx; }
-    b.es = this.ne; this.ne += T.edges.length; if (this.ne > CAP_P * 4) throw new Error('SoftPhys3D: capacidad de aristas agotada');
+    b.es = this.ne; this.ne += T.edges.length;
+    if (this.k) { if (this.bodies.length >= this.MB) throw new Error('SoftPhys3D: demasiados cuerpos'); const bi = this.bodies.length; this.bstart[bi] = s; this.bcount[bi] = N; this.bes[bi] = b.es; this.bne[bi] = T.edges.length; this.brs[bi] = Rs; this.bqr[bi * 4 + 3] = 1; for (let e = 0; e < T.edges.length; e++) { this.ei[b.es + e] = T.edges[e][0]; this.ej[b.es + e] = T.edges[e][1]; this.er[b.es + e] = b.rest[e]; } } if (this.ne > CAP_P * 4) throw new Error('SoftPhys3D: capacidad de aristas agotada');
     this.bodies.push(b); return b;
   }
-  addPlane(nx, ny, nz, d) { const l = sqrt(nx * nx + ny * ny + nz * nz); const c = { type: 0, nx: nx / l, ny: ny / l, nz: nz / l, d: d / l, fr: 0.7 }; this.colliders.push(c); return c; }
-  addSphere(cx, cy, cz, r) { const c = { type: 1, cx, cy, cz, r, fr: 0.7 }; this.colliders.push(c); return c; }
-  addBox(cx, cy, cz, hx, hy, hz, ang = 0) { const c = { type: 2, cx, cy, cz, hx, hy, hz, ca: Math.cos(ang), sa: Math.sin(ang), fr: 0.7 }; this.colliders.push(c); return c; }
-  addCapsule(ax, ay, az, bx, by, bz, r) { const c = { type: 3, ax, ay, az, bx, by, bz, r, fr: 0.7 }; this.colliders.push(c); return c; }
+  addPlane(nx, ny, nz, d) { const l = sqrt(nx * nx + ny * ny + nz * nz); const c = { type: 0, nx: nx / l, ny: ny / l, nz: nz / l, d: d / l, fr: 0.7 }; this._pushCol(c); return c; }
+  addSphere(cx, cy, cz, r) { const c = { type: 1, cx, cy, cz, r, fr: 0.7 }; this._pushCol(c); return c; }
+  addBox(cx, cy, cz, hx, hy, hz, ang = 0) { const c = { type: 2, cx, cy, cz, hx, hy, hz, ca: Math.cos(ang), sa: Math.sin(ang), fr: 0.7 }; this._pushCol(c); return c; }
+  addCapsule(ax, ay, az, bx, by, bz, r) { const c = { type: 3, ax, ay, az, bx, by, bz, r, fr: 0.7 }; this._pushCol(c); return c; }
   // mapa de alturas: h(i,j) en rejilla regular nx×ny con celda `cell`, origen (x0,y0). Sólido por debajo de la superficie.
-  addHeightfield(x0, y0, nx, ny, cell, heights) { const c = { type: 4, x0, y0, nx, ny, cell, h: heights, fr: 0.7 }; this.colliders.push(c); return c; }
+  addHeightfield(x0, y0, nx, ny, cell, heights) { const c = { type: 4, x0, y0, nx, ny, cell, h: heights, fr: 0.7 }; this._pushCol(c); return c; }
   remove(b) { this.wakeNear(b, 3); b.alive = false; for (let k = 0; k < b.count; k++) this.w[b.start + k] = 0; if (this.grab && this.grab.body === b) this.grab = null; }
 
   /* ---------- SDF estático: devuelve distancia con signo y normal en this.sd ---------- */
@@ -74,8 +108,7 @@ class World3 {
         s.nx = nlx * c.ca - nly * c.sa; s.ny = nlx * c.sa + nly * c.ca; s.nz = nlz; return s.d; }
       case 3: { const abx = c.bx - c.ax, aby = c.by - c.ay, abz = c.bz - c.az, l2 = abx * abx + aby * aby + abz * abz; let t = ((x - c.ax) * abx + (y - c.ay) * aby + (z - c.az) * abz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
         const dx = x - (c.ax + t * abx), dy = y - (c.ay + t * aby), dz = z - (c.az + t * abz), l = sqrt(dx * dx + dy * dy + dz * dz) || 1e-9; s.d = l - c.r; s.nx = dx / l; s.ny = dy / l; s.nz = dz / l; return s.d; }
-      case 4: { const gx = (x - c.x0) / c.cell, gy = (y - c.y0) / c.cell; let i = Math.floor(gx), j = Math.floor(gy);
-        if (i < 0 || j < 0 || i >= c.nx - 1 || j >= c.ny - 1) { s.d = 1e9; s.nx = 0; s.ny = 0; s.nz = 1; return s.d; }
+      case 4: { const gx = Math.min(Math.max((x - c.x0) / c.cell, 0), c.nx - 1 - 1e-6), gy = Math.min(Math.max((y - c.y0) / c.cell, 0), c.ny - 1 - 1e-6); const i = Math.floor(gx), j = Math.floor(gy);   // fuera del dominio se acota al borde: función continua
         const fx = gx - i, fy = gy - j, h = c.h, k = j * c.nx + i, h00 = h[k], h10 = h[k + 1], h01 = h[k + c.nx], h11 = h[k + c.nx + 1];
         const hh = h00 * (1 - fx) * (1 - fy) + h10 * fx * (1 - fy) + h01 * (1 - fx) * fy + h11 * fx * fy;
         const hx = ((h10 - h00) * (1 - fy) + (h11 - h01) * fy) / c.cell, hy = ((h01 - h00) * (1 - fx) + (h11 - h10) * fx) / c.cell, l = sqrt(1 + hx * hx + hy * hy);
@@ -103,7 +136,8 @@ class World3 {
   step(dt) {
     const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     this.pairs.clear(); const S = this.substeps, h = dt / S;
-    for (let s = 0; s < S; s++) this._substep(h, s === S - 1);
+    if (this.k) { this._syncW(); for (let s = 0; s < S; s++) { this.nc = this.k.substep(h); if (s === S - 1) this._graph(); } }
+    else for (let s = 0; s < S; s++) this._substep(h, s === S - 1);
     this._updateSleep(dt);
     let ke = 0; for (const b of this.bodies) if (b.alive) { if (!b.asleep) { this.centroid(b); for (let k = 0; k < b.count; k++) { const i = b.start + k; ke += 0.5 * (this.vx[i] ** 2 + this.vy[i] ** 2 + this.vz[i] ** 2) / this.w[i]; } } b.age += dt; }
     this.stats.ke = ke; this.stats.ms = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0; this.time += dt;
@@ -242,6 +276,14 @@ class World3 {
     const groups = new Map(); for (const b of this.bodies) if (b.alive) { const r = find(b.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(b); } return [...groups.values()];
   }
 }
-const api = { World3, DEFAULT_MAT };
+let KERNEL = null;
+// Carga el núcleo WASM (bytes, base64 o por defecto SoftPhys3D.WASM_B64). Devuelve true si quedó disponible.
+async function init(src) {
+  try {
+    if (typeof src === 'string' || src == null) { src = src || api.WASM_B64; if (!src) return false; src = typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(src, 'base64')) : Uint8Array.from(atob(src), c => c.charCodeAt(0)); }
+    const m = await WebAssembly.instantiate(src, {env: {abort() { throw new Error('abort'); }}}); const e = m.instance.exports; KERNEL = { substep: e.substep, bind: e.bind, audit: e.audit, memory: e.memory, owner: null }; return true;
+  } catch (err) { KERNEL = null; return false; }
+}
+const api = { World3, DEFAULT_MAT, init, hasWasm: () => !!KERNEL };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SoftPhys3D = api;
 })(typeof window !== 'undefined' ? window : globalThis);

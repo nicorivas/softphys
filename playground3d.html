@@ -21,6 +21,7 @@ html,body{margin:0;height:100%;background:#1b2330;color:#dfe6ee;font:13px/1.35 s
 </script>
 <script>
 const {World3}=SoftPhys3D;
+let ENGINE='JS';
 const $=s=>document.querySelector(s);
 const cv=$('#c');
 const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));
@@ -38,7 +39,7 @@ const PAL=[0xe5484d,0x3e8ef7,0xf5c542,0x46c26a,0xb06be0];
 const G={scene:0,tool:'agarrar',paused:false,world:null,balls:[],meshes:[],statics:[],tmr:0,feed:null,speed:1,
   mat:{shapeK:0.3,pressC:2e-5,friction:0.6,damp:6},R:1,q:'media',sleep:true,gz:20,minGrp:3};
 const QUAL={alta:{substeps:8,iters:4,N:32},media:{substeps:6,iters:3,N:32},rapida:{substeps:5,iters:3,N:20}};
-let inst=null,colAttr=null;const MAXI=900;
+let inst=null,colAttr=null;const MAXI=700;
 const sphGeo=new THREE.SphereGeometry(1,28,18);
 const sphMat=new THREE.MeshStandardMaterial({roughness:0.35,metalness:0.05});
 function rebuildInst(){if(inst){scene.remove(inst);inst.dispose()}inst=new THREE.InstancedMesh(sphGeo,sphMat,MAXI);inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);inst.castShadow=true;inst.receiveShadow=true;inst.frustumCulled=false;inst.setColorAt(0,new THREE.Color(1,1,1));inst.count=0;scene.add(inst)}
@@ -58,7 +59,7 @@ function hfMesh(w,c){const nx=c.nx,ny=c.ny,pos=new Float32Array(nx*ny*3),idx=[];
 function boxMesh(c){const m=new THREE.Mesh(new THREE.BoxGeometry(c.hx*2,c.hy*2,c.hz*2),wallMat);m.position.set(c.cx,c.cy,c.cz);m.rotation.z=Math.atan2(c.sa,c.ca);addStatic(m)}
 function planeMesh(size,z,color=0x59627a){const m=new THREE.Mesh(new THREE.PlaneGeometry(size,size),new THREE.MeshStandardMaterial({color,roughness:0.95}));m.position.z=z;addStatic(m)}
 function makeHF(w,x0,y0,W,H,cell,fn){const nx=Math.round(W/cell)+1,ny=Math.round(H/cell)+1,h=new Float64Array(nx*ny);for(let j=0;j<ny;j++)for(let i=0;i<nx;i++)h[j*nx+i]=fn(x0+i*cell,y0+j*cell);const c=w.addHeightfield(x0,y0,nx,ny,cell,h);hfMesh(w,c);return c}
-function spawn(x,y,z,color,R=G.R){if(G.balls.length>=MAXI)return null;const b=G.world.addBall(x,y,z,R,Object.assign({},G.mat),color);G.balls.push(b);return b}
+function spawn(x,y,z,color,R=G.R){if(G.balls.length>=MAXI)return null;let b;try{b=G.world.addBall(x,y,z,R,Object.assign({},G.mat),color)}catch(e){return null}G.balls.push(b);return b}
 function pick(){return Math.floor(Math.random()*5)}
 function box(w,L,H){w.addBox(-L-0.5,0,H/2,0.5,L+1,H/2);w.addBox(L+0.5,0,H/2,0.5,L+1,H/2);w.addBox(0,-L-0.5,H/2,L+1,0.5,H/2);w.addBox(0,L+0.5,H/2,L+1,0.5,H/2);
   for(const c of w.colliders.slice(-4))boxMesh(c)}
@@ -77,7 +78,7 @@ const SCENES=[
    makeHF(w,-26,-26,52,52,0.5,(x,y)=>2.2*Math.sin(x*0.28)*Math.cos(y*0.22)+0.04*x*x*0.1);orb.t.set(0,0,0);orb.r=44;
    G.feed={rate:0.25,x:()=>(Math.random()-.5)*6-12,y:()=>(Math.random()-.5)*6,z:12,max:120,cols:5}}},
 ];
-function load(i){G.scene=i;G.connect=false;G.feed=null;clearStatics();rebuildInst();G.world=mkWorld();G.balls=[];G.tmr=0;SCENES[i].build(G.world);
+function load(i){G.scene=i;G.connect=false;G.feed=null;clearStatics();rebuildInst();if(G.world)G.world.dispose();G.world=mkWorld();G.balls=[];G.tmr=0;SCENES[i].build(G.world);
   $('#hint').textContent=SCENES[i].help+'  ·  Izq: herramienta · Der/Mayús+izq: orbitar · rueda: zoom · Espacio: pausa';placeCam();refreshUI()}
 
 /* ---- herramientas ---- */
@@ -130,7 +131,7 @@ function frame(now){requestAnimationFrame(frame);const dt=Math.min(0.05,(now-las
   draw();renderer.render(scene,cam)}
 function draw(){const w=G.world;if(!w||!inst)return;let k=0;G.balls=G.balls.filter(b=>b.alive);for(const b of G.balls){w.affine(b,aff);for(let i=0;i<16;i++)aff32[i]=aff[i];tmpM.fromArray(aff32);inst.setMatrixAt(k,tmpM);tmpC.setHex(PAL[b.color%PAL.length]);if(b.asleep)tmpC.multiplyScalar(0.8);inst.setColorAt(k,tmpC);k++}
   inst.count=k;inst.instanceMatrix.needsUpdate=true;if(inst.instanceColor)inst.instanceColor.needsUpdate=true;
-  const awake=G.balls.filter(b=>!b.asleep).length;$('#st').textContent=`bolas ${k}  (despiertas ${awake})\ncontactos ${w.stats.contacts}\nsolape máx ${w.stats.maxOverlap.toFixed(3)}\nfísica ${sm.toFixed(1)} ms/paso\ncuadros ${fps.toFixed(0)} fps`}
-resize();load(0);requestAnimationFrame(frame);
-window.__sp={G,load,step:n=>{for(let i=0;i<n;i++){feed(1/60);G.world.step(1/60);if(G.connect&&i%20===0)connect3()}},draw,render:()=>{draw();renderer.render(scene,cam)},orb,placeCam};
+  const awake=G.balls.filter(b=>!b.asleep).length;$('#st').textContent=`bolas ${k}  (despiertas ${awake})\ncontactos ${w.stats.contacts}\nsolape máx ${w.stats.maxOverlap.toFixed(3)}\nmotor ${ENGINE}\nfísica ${sm.toFixed(1)} ms/paso\ncuadros ${fps.toFixed(0)} fps`}
+resize();SoftPhys3D.init().then(ok=>{ENGINE=ok?'WASM':'JS';window.__ready=true;load(0);requestAnimationFrame(frame)});
+window.__sp={G,load,ready:()=>new Promise(r=>{const t=()=>window.__ready?r():setTimeout(t,20);t()}),engine:()=>ENGINE,step:n=>{for(let i=0;i<n;i++){feed(1/60);G.world.step(1/60);if(G.connect&&i%20===0)connect3()}},draw,render:()=>{draw();renderer.render(scene,cam)},orb,placeCam};
 </script></body></html>

@@ -4,7 +4,7 @@ Motor de física de **cuerpos blandos 2D** para juegos de bolas (Zuma, Conecta�
 contorno cerrado de partículas; todo contacta con todo: blando↔blando y blando↔sólido (estático o
 móvil). Pensado para jugar con la sensación del gameplay, no para ser un fiel reflejo de la realidad.
 
-Estado: **v0.2.** Motor 2D (con núcleo WASM) y, desde v0.2, una **versión 3D** (`engine3d.js`, solo JS por ahora).
+Estado: **v0.3.** Motor 2D y **motor 3D**, ambos con núcleo WASM y respaldo en JS.
 
 ## Cómo funciona
 - **Integración:** XPBD con subpasos pequeños (Macklin 2019). Por defecto 8 subpasos × 4 iteraciones.
@@ -41,9 +41,29 @@ Estado: **v0.2.** Motor 2D (con núcleo WASM) y, desde v0.2, una **versión 3D**
   valle con canal, cuenco, Conecta‑3, colinas. Herramientas: agarrar, lanzar, bola, borrar, explosión, orbitar.
 - **Pruebas:** `t3_drop.js` (caída y reposo), `t3_free.js` (conservación sin gravedad), `t3_pile.js` (pila en caja, costo), `t3_conn.js` (grupos Conecta‑3).
   `shots3d.py` saca capturas headless (necesita una copia local de three.js: variable `THREE`).
-- **Medidas (node, JS):** 16 bolas 3.6 ms/paso, 48 → 10.4 ms, 96 → 22.8 ms despiertas; sin solapes; las pilas se duermen.
-- **Límites 3D:** sin WASM todavía (96 bolas en movimiento ya pasan de 16 ms); recorte de velocidad asimétrico rompe el momento
-  en deformaciones extremas; sin resistencia a la rodadura; un mundo = 24.000 partículas.
+- **Núcleo WASM 3D:** `wasm/kernel3d.ts` → `wasm/kernel3d.wasm` (15 KB). JS reparte la memoria y le pasa los punteros por una tabla en la
+  dirección 256; el kernel hace integración, detección, constraints, contactos, fricción y amortiguación. `engine3d.js` conserva el mismo
+  algoritmo en JS como respaldo (`new World3({wasm:false})` o si el WASM no carga). Un solo mundo usa el núcleo a la vez: al cambiar de escena
+  hay que llamar a `world.dispose()`. Carga: `await SoftPhys3D.init(bytes)` (node) o `SoftPhys3D.init()` (usa `WASM_B64` incrustado).
+- **Detección:** lista de candidatos tipo Verlet (margen 0.15, medio vecindario de 13 celdas); se reconstruye al inicio de cada paso o cuando una
+  partícula se mueve más de margen/2. El mapa de alturas se acota a su borde fuera del dominio (si no, la función es discontinua y el margen falla).
+- **Medidas (node, bolas cayendo en caja, 6×3, N=32):**
+
+  | bolas | JS | WASM | factor |
+  |---|---|---|---|
+  | 50 | 12.8 ms | 3.3 ms | 3.9× |
+  | 100 | 26.0 ms | 6.0 ms | 4.4× |
+  | 200 | 54.2 ms | 13.1 ms | 4.1× |
+  | 400 | 119.9 ms | 27.3 ms | 4.4× |
+
+  Sin solapes en ningún caso. WASM y JS coinciden a 4e‑15 en el primer paso y a 1e‑6 tras 400 pasos con el mismo orden de contactos; con otro orden
+  (medio vecindario) divergen por caos en cuanto hay rebotes, como es esperable.
+- **Auditoría:** `t3_audit.js` activa una comprobación por fuerza bruta dentro del kernel tras cada detección; 0 contactos perdidos en 5 configuraciones
+  (incluye proyectiles a 50 u/s).
+- **Pruebas 3D:** `t3_drop.js`, `t3_free.js`, `t3_pile.js`, `t3_conn.js` (motor JS), `t3_wcmp.js` (JS vs WASM), `t3_audit.js`, `t3_bench.js`, `t3_prof.js`.
+- **Límites 3D:** 400 bolas en movimiento (27 ms) siguen sin llegar a 60 fps; la calidad «Rápida» (N=20) no resultó más rápida que N=32 en `t3_bench.js`
+  (sin investigar); recorte de velocidad asimétrico rompe el momento en deformaciones extremas; sin resistencia a la rodadura; 24.000 partículas,
+  2.048 cuerpos y 64 colisionadores por mundo; el mapa de alturas continúa plano más allá de su borde aunque la malla dibujada termine ahí.
 
 ## Uso
 ```
