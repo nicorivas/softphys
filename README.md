@@ -30,6 +30,9 @@ Estado: **v0.3.** Motor 2D y **motor 3D**, ambos con núcleo WASM y respaldo en 
 | `prof.js`, `bench2.js` | Rendimiento |
 | `oracle/box2d-piramide.js` | Oráculo independiente (Box2D vía Planck.js): `npm i planck` para correrlo |
 | `shots.py` | Capturas del playground con Chromium sin pantalla |
+| `lado.html`, `build_lado.py`, `lado_test.py`, `lado_close.py`, `lado_grid.py`, `lado_jit.py`, `lado_smooth.py`, `lado_diag.py` | **Gelatina**: match‑3 en vista lateral para móvil (ver abajo). `build_lado.py` genera `index_lado.html`; `lado_test.py` lo prueba en Chromium sin pantalla; `lado_close.py` prueba semillas muy juntas y un estrés de toques; `lado_jit.py` mide el jitter al crecer; `lado_smooth.py` mide la suavidad del dibujo con relojes irregulares; `lado_grid.py` siembra en los huecos de la rejilla; `lado_diag.py` rastrea el primer cuerpo roto |
+| `sys_tests.js` | **Revisión sistemática** del motor 2D (node, JS y WASM): bola‑bola, bola‑pared y proyectil contra pila, por ángulo × velocidad. `node sys_tests.js [bb\|bw\|pile]` (≈3 min). Escribe `sys_results.json` (ignorado por git) |
+| `lado_sys.py` | Lo mismo para la creación y crecimiento de semillas en el juego real (Chromium). `python3 lado_sys.py [A\|B\|C\|todo]` (necesita `build_lado.py`) |
 
 ## Versión 3D (v0.2)
 - **Cuerpo:** cada bola es una cáscara de 32 partículas esféricas (20 en calidad Rápida) con radio de contacto propio;
@@ -64,6 +67,75 @@ Estado: **v0.3.** Motor 2D y **motor 3D**, ambos con núcleo WASM y respaldo en 
 - **Límites 3D:** 400 bolas en movimiento (27 ms) siguen sin llegar a 60 fps; la calidad «Rápida» (N=20) no resultó más rápida que N=32 en `t3_bench.js`
   (sin investigar); recorte de velocidad asimétrico rompe el momento en deformaciones extremas; sin resistencia a la rodadura; 24.000 partículas,
   2.048 cuerpos y 64 colisionadores por mundo; el mapa de alturas continúa plano más allá de su borde aunque la malla dibujada termine ahí.
+
+## Gelatina: match‑3 de cuerpos blandos (vista lateral, 2D)
+- **Juego:** un toque (o clic) dentro del frasco crea una bola: nace como un punto que crece en 0,55 s hasta el radio normal, flotando donde se tocó, y luego cae.
+  Tres o más del mismo color en contacto real, sostenido 0,25 s, se encogen y desaparecen. Puntos = n²·10 × combo. Si hay bolas quietas sobre la línea roja
+  durante 1,6 s, se acaba la partida. Se muestra el color de la siguiente bola.
+- **Rondas (cambio de reglas):** fase A, 22 s con gravedad: caen bolas desde arriba cada 2 s (se avisa con una gota parpadeante) y gana el que las junta. Luego un aviso
+  de 1,8 s y la **explosión**: desaparece el frasco, `g=0`, las bolas se vuelven muy blandas (`SOFT` en `lado.html`: shapeK 0.002, areaC 0.1, damp 0.05) y salen despacio
+  hacia fuera; rebotan en los bordes de la pantalla (paredes invisibles). Fase B, 30 s: casi no se amortiguan y se tocan ~0,8 s de media (hasta ~1,4 s) antes de separarse;
+  ese es el tiempo para crear una bola nueva y que se toquen 3. Después vuelve la gravedad y empieza otra ronda. Se probaron tres blanduras: la más blanda
+  (areaC 0.3) se desestabiliza (partículas a 70 u/s), por eso se usa 0.1.
+- **Empieza lleno:** 5 filas de 5 bolas, asentadas 3 s antes de jugar y recoloreadas hasta que no haya ningún grupo de 3. Al desaparecer grupos quedan huecos, y se puede
+  poner una bola nueva en cualquiera (nace pequeña para caber y crece apartando a las vecinas).
+- **Rendimiento:** la física cuesta ~1,5 ms por paso con 35 bolas en node; lo caro era dibujar (recorte y degradado por bola, píxeles ×3). Ahora el brillo es una elipse, el dpr se limita a 2 y la física usa 5×3.
+- **Crecer sin trampas:** `world.grow(body, f)` escala forma de reposo, aristas, área, masa y posición actual respecto al centroide; los vecinos se apartan por
+  contacto. El mismo `grow` con f<1 hace la desaparición. Un toque dentro de una bola o a menos de 0,12 de una partícula se rechaza.
+- **Prueba (`python3 lado_test.py`, motor WASM):** la semilla crece de 0,14 a 1,00 con área exacta; tocar dentro de una bola se rechaza; tres rojas en contacto
+  desaparecen y una azul no (90 puntos); una lluvia de 400 pasos no da NaN ni solapes (0.000). Los números de tiempo de Chromium sin pantalla no son fiables.
+- **Bug de las manchas blancas (corregido):** dos semillas muy juntas, o una semilla pegada a una bola, sin gravedad (cuerpos blandos), producían cuerpos invertidos
+  (área negativa: una mancha que tirita). Causas, en orden: (1) `grow` teletransporta las partículas y el contacto lo corrige en un subpaso: una penetración de 0,05 se vuelve
+  15 u/s (XPBD: v = Δx/h) y patea a las vecinas blandas hasta 45 u/s; (2) la semilla se volvía ligera al ser diminuta (masa ∝ área) y la empujaban en vez de empujar;
+  (3) una bola rápida atraviesa una semilla diminuta. Arreglos: `grow(b,f,true)` conserva la masa; la semilla solo crece hasta donde hay espacio (`clearance`, margen 0,08) y si
+  está apretada empuja a 0,6 u/s; si no cabe se queda más chica (≥0,6) o se retira; un toque a <2 de otra semilla, o junto a una bola rápida, **espera en cola** hasta 1,5 s;
+  un toque a <0,2 de cualquier borde se rechaza (con 0,4 no se podía crear nada en los huecos de una rejilla cuadrada: el hueco entre 4 bolas mide 0,41; `lado_grid.py` prueba los 16 huecos del frasco recién armado: con 0,4 se rechazaban 14, con 0,2 caben todos y crecen a 1,00 sin romperse); en la fase sin gravedad `vmaxPost=3` (la velocidad de salida de un contacto no pasa de 3 u/s); y una guardia quita sin puntos
+  cualquier cuerpo con área <20 % o NaN. Medido (`lado_close.py`, 2×70 s): 15 toques/s al azar daban 131 cuerpos rotos; con los arreglos, ~10; a 2 toques/s, 0.
+- **Jitter al crecer (mitigado):** `lado_jit.py` mide la aceleración de las vecinas y la velocidad máxima de partícula mientras una semilla crece junto a otras.
+  Causa: empujar un montón de bolas duras (fase con gravedad) convierte la corrección de una penetración en velocidad (v = Δx/h): picos de 20–45 u/s que se ven como
+  vibración. No era el tamaño del paso de crecimiento (crecer dentro de cada subpaso no cambió nada), ni la fricción, ni la rigidez de la semilla. Arreglo: mientras crece
+  una semilla se limita la velocidad tras cada contacto (`VPOST_SEED`=5 u/s; en la fase sin gravedad ya era 3). Con las mismas 8 semillas: velocidad máxima de partícula
+  23 → ~3–4 u/s (pico 45 → 6), solape máximo 0,19 → ~0,05, la semilla llega a r≈0,96–1,0. Queda aceleración residual (bolas duras empujadas) y, mientras crece una
+  semilla, las bolas que caen se frenan a 5 u/s. Sin éxito: más iteraciones, bolas más blandas, `maxCorr` bajo (deja solapes de ~1).
+- **Tirones por el reloj (corregido):** la física corre a 60 Hz fijos y el dibujo iba a la frecuencia de la pantalla sin interpolar. En una pantalla de 90/120/144 Hz la mitad de
+  los cuadros repetían la posición anterior (con ±1 ms de ruido en el reloj, también a 60 Hz salen cuadros de 0 y de 2 pasos). Ahora se dibuja interpolando entre el estado
+  anterior y el actual (`snapPrev`/`interp` en `lado.html`) y el acumulador arranca en medio paso. `lado_smooth.py` (una bola a 2 u/s sin gravedad, relojes simulados): cuadros casi
+  parados a 120 Hz 100/199 → 0/199, a 144 Hz 116 → 0, a 90 Hz 68 → 0; irregularidad (sd/media del paso por cuadro) 1,0 → 0,00–0,10. Cuesta ~medio paso (8 ms) de retraso al dibujar.
+- **Hipótesis «crecer a velocidad constante ignorando fuerzas» (probada, no era la causa principal):** crecer solo la forma de reposo (sin mover partículas) y dejar que las
+  restricciones la estiren dio más picos (24 u/s de media, solapes hasta 0,86), no menos. Frenar el crecimiento según la presión de contacto de la semilla (suma de lambdas de
+  sus contactos) bajó los picos pero la semilla llegaba solo a r≈0,8–0,9; con el tope de velocidad sí queda en r≈1 con calma, así que no se dejó. Ver `lado_jit.py`.
+- **Sin probar:** no se ha jugado en un teléfono real; la sensación (tamaño de bola, tiempo de crecer, 4 colores) es una primera estimación. Con el frasco muy lleno
+  una semilla puede apretar mucho a las vecinas (no hay límite de fuerza).
+
+## Revisión sistemática del motor (19‑dic)
+Dos baterías, con medidas propias (no las estadísticas del motor): área del cuerpo / área nominal (inversión), profundidad máxima de una partícula dentro de otro cuerpo (solape), distancia mínima entre centros (atravesar), momento y energía antes/después. La energía se compara contra un **control sin choque** (la misma bola sola, para descontar la vibración con que arranca un cuerpo blando).
+
+**`sys_tests.js`, 2D, ambos motores y dos configuraciones (Gelatina 5×3, playground 8×4):**
+
+| familia | casos | pasan | qué falla |
+|---|---|---|---|
+| bola‑bola, ángulo de impacto 0–85° × v (duro 0,5–40; blando 0,3–5 u/s) | 392 | 368 | 24, todos blandos y rasantes (45–75°, v ≤ 1,5): **ganan energía** 5–34 % |
+| bola‑pared (suelo, vertical, inclinada 30°, esquina) × 0–85° × v | 1344 | 1336 | 8, blandos: ganan energía (22 % en el suelo a 0,3 u/s y 45°; **×3,6** en la pared inclinada, 0,3 u/s y 60°, config playground, donde el control es casi cero) |
+| proyectil contra pila triangular de 6, ±30–60° × 1–40 u/s | 96 | 96 | — |
+
+- **Sin NaN, sin inversiones, sin solapes, sin atravesar:** área mínima 0,99 (duro) y 0,84–0,93 (blando); solape máximo 0,00; el centro nunca llega a < 0,6 de una pared ni < 1,45 de otra bola.
+- **JS y WASM dan lo mismo** (diferencia de energía final ≤ 3e‑5).
+- Duro: restitución aparente 0,77 a 5 u/s y 0,47 a 40; el momento se conserva a 0,0 % hasta 2 u/s.
+- **Hallazgo abierto:** la ganancia de energía en choques blandos rasantes. Ocurre durante el contacto (no por una inestabilidad posterior), no depende de fricción, `rest`, amortiguación ni del recorte de velocidad, y baja con más subpasos (en un caso probado, 16 la deja en 0,92 en vez de 1,10). Es pequeña en el juego (el blando solo está en la fase sin gravedad, con velocidades ≤ 1,5), pero es real.
+- Artefacto conocido de la prueba: con `vmaxPost = 3` (el valor del juego en fase B) un choque blando a 5 u/s pierde ~43 % del momento porque el recorte lo frena; no es un fallo del solver.
+- La primera versión de la prueba mal planteada dio falsos positivos (esquina con la bola naciendo dentro de la pared, pila de 3×3 que no está en reposo: un cuadrado de 9 bolas tiene vmax 8 u/s tras 200 pasos, y al lanzarle algo suelta 40 u/s). Quedó una pila triangular, que sí asienta.
+
+**`lado_sys.py`, el juego real (semillas):**
+
+| escena | casos | resultado |
+|---|---|---|
+| **C** dos semillas a 0,3–4 de distancia (a la vez y una tras otra), junto a pared y a esquina (0–0,8) | 28 | 0 fallos; las cercanas (< 2) se ponen en cola y se crean después; r final 1,00 |
+| **A** con gravedad: 16 huecos de la rejilla, 40 puntos al azar, bola cayendo sobre una semilla desde 1–8 de altura | 64 | 0 fallos; los 16 huecos se crean; 44 rechazos son puntos dentro de una bola (correcto); área mínima 0,89 |
+| **B** sin gravedad: semilla a 0,1–2 de una bola (quieta o a 0,5–4 u/s, rumbo 0/60/120° respecto de la semilla) | 390 | **11 fallos** (cuerpo roto por la guardia): semilla a 0,2–0,3 del borde de una bola que se mueve a 0,5–2 u/s (11 de los 90 casos con v 0,5–2 y gap 0,2–0,3; 0 en el resto) |
+
+- **Distancias:** a ≤ 0,2 del borde se rechaza (regla `MIN_CLEAR`); a 0,5 o más no hubo ningún fallo.
+- **Lo probado y descartado en B:** (1) no seguir presionando cuando el área < 85 % → la semilla igual colapsa (el choque la aplasta de un paso al otro) y no se recupera; (2) poner en espera el toque si una bola pegada (< 0,6) avanza hacia el punto → los 11 bajan a 2, pero se pierden **95** toques de 390 (frente a 35 de la regla actual), peor para el jugador que perder la semilla. Se dejó como estaba. Una mejora real sería que el crecimiento *predijera* la bola que llega (usar su velocidad relativa) y no solo la holgura actual.
+- Los fallos de B son una semilla de 0,2–0,3 de radio contra una bola blanda de masa completa; en el juego eso pasa cuando uno toca justo delante de una bola en movimiento, y el efecto es que la semilla estalla sin puntos.
 
 ## Uso
 ```

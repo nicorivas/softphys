@@ -79,6 +79,19 @@ class World {
     const dx = x2 - x1, dy = y2 - y1, L = hyp(dx, dy), nx = -dy / L * th / 2, ny = dx / L * th / 2;
     return this.addSolid([[x1 + nx, y1 + ny], [x2 + nx, y2 + ny], [x2 - nx, y2 - ny], [x1 - nx, y1 - ny]], false, mat);
   }
+  // Escala el cuerpo (forma de reposo, aristas, área, masa —salvo keepMass— y posición actual) por f respecto a su centroide.
+  // Sirve para crecer una bola desde un punto: los vecinos se apartan por contacto, sin teletransportes.
+  grow(b, f, keepMass) {
+    if (b.kind !== 0 || !b.alive || !(f > 0)) return;
+    if (b.asleep) this.wake(b);
+    const s = b.start, N = b.count; this.centroid(b);
+    for (let k = 0; k < N; k++) { const i = s + k;
+      this.x[i] = b.cx + (this.x[i] - b.cx) * f; this.y[i] = b.cy + (this.y[i] - b.cy) * f;
+      this.px[i] = b.cx + (this.px[i] - b.cx) * f; this.py[i] = b.cy + (this.py[i] - b.cy) * f;
+      this.rx[i] *= f; this.ry[i] *= f; b.restLen[k] *= f; this.rl[i] = b.restLen[k]; }
+    b.area0 *= f * f;
+    if (!keepMass) { b.mass = b.mat.density * b.area0; b.wp = N / b.mass; for (let k = 0; k < N; k++) this.w[s + k] = b.wp; } // keepMass: crece sin volverse ligera (empuja a los vecinos en vez de ser empujada)
+  }
   remove(b) { this.wakeNear(b, 3.5); b.alive = false; for (let k = 0; k < b.count; k++) { this.w[b.start + k] = 0; } this._dead = (this._dead || 0) + 1; if (this.grab && this.grab.body === b) this.grab = null; }
   compact() {
     const keep = this.bodies.filter(b => b.alive); if (keep.length === this.bodies.length) return;
