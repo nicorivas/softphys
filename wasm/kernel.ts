@@ -8,6 +8,7 @@ let EDGEC: usize = 0, AREAC: usize = 0, BETA: usize = 0, DAMP: usize = 0, FRIC: 
 let BB: usize = 0, FC: usize = 0, KP: usize = 0, START: usize = 0, COUNT: usize = 0, KIND: usize = 0, ALIVE: usize = 0, ASLEEP: usize = 0, MARK: usize = 0, SK: usize = 0, CC: usize = 0;
 let BS: usize = 0, BFILL: usize = 0, BENT: usize = 0, SOFTL: usize = 0, ES: usize = 0, PS: usize = 0, EE: usize = 0, PE: usize = 0, FE: usize = 0, FP: usize = 0, GX: usize = 0, GY: usize = 0;
 let DC: usize = 0;
+let AXP: usize = 0, AYP: usize = 0, ABE: usize = 0, ADA: usize = 0; // anclas (membrana): objetivo absoluto de cada partícula, fracción de corrección y freno por subpaso
 let SB: usize = 0, SE: usize = 0, SG: usize = 0, STT: usize = 0;
 let EEcap: i32 = 0, BENTcap: i32 = 0, stamp: i32 = 0;
 
@@ -32,7 +33,7 @@ export function init(maxP: i32, maxB: i32, maxC: i32): i32 {
   START = a4(35, maxB); COUNT = a4(36, maxB); KIND = a4(37, maxB); ALIVE = a4(38, maxB); ASLEEP = a4(39, maxB); MARK = a4(40, maxB); SK = a4(41, maxB); CC = a4(42, maxB * 4);
   BS = a4(43, 4097); BFILL = a4(44, 4096); BENTcap = maxB * 32; BENT = a4(45, BENTcap); SOFTL = a4(46, maxB);
   ES = a4(47, 8193); PS = a4(48, 8193); EEcap = maxP * 8; EE = a4(49, EEcap); PE = a4(50, maxP * 2); FE = a4(51, 8192); FP = a4(52, 8192);
-  DC = a8(59, maxB * 3); GX = a8(53, 4096); GY = a8(54, 4096); SB = a4(55, 24); SE = a4(56, 24); SG = a8(57, 24); STT = a8(58, 24);
+  DC = a8(59, maxB * 3); AXP = a8(60, maxP); AYP = a8(61, maxP); ABE = a8(62, maxB); ADA = a8(63, maxB); GX = a8(53, 4096); GY = a8(54, 4096); SB = a4(55, 24); SE = a4(56, 24); SG = a8(57, 24); STT = a8(58, 24);
   const pages = <i32>((curO + 65535) >> 16); const have = memory.size(); if (pages > have) memory.grow(pages - have);
   memory.fill(4096, 0, curO - 4096);
   return <i32>curO;
@@ -169,12 +170,14 @@ function solveBody(b: i32, h2: f64, it: i32): void {
       const f = dl / L, ax = f * dx, ay = f * dy; sf(X, i, xi - wi * ax); sf(Y, i, yi - wi * ay); sf(X, j, xj + wj * ax); sf(Y, j, yj + wj * ay);
     }
   }
+  if (lf(AREAC, b) < 1e8) {
   const aa = lf(AREAC, b) / h2; let A: f64 = 0;
   for (let k = 0; k < N; k++) { const i = s + k, j = li(NXT, i); A += lf(X, i) * lf(Y, j) - lf(X, j) * lf(Y, i); } A *= 0.5;
   let den = aa;
   for (let k = 0; k < N; k++) { const i = s + k; const gx = 0.5 * (lf(Y, li(NXT, i)) - lf(Y, li(PRV, i))), gy = 0.5 * (lf(X, li(PRV, i)) - lf(X, li(NXT, i))); sf(GX, k, gx); sf(GY, k, gy); den += lf(W, i) * (gx * gx + gy * gy); }
   if (den > 1e-12) { const dl = (-(A - lf(AREA0, b) * lf(INFL, b)) - aa * lf(LA, b)) / den; sf(LA, b, lf(LA, b) + dl);
     for (let k = 0; k < N; k++) { const i = s + k; sf(X, i, lf(X, i) + lf(W, i) * dl * lf(GX, k)); sf(Y, i, lf(Y, i) + lf(W, i) * dl * lf(GY, k)); } }
+  }
   const beta = lf(BETA, b);
   if (beta > 0) {
     let cx: f64 = 0, cy: f64 = 0; for (let k = 0; k < N; k++) { cx += lf(X, s + k); cy += lf(Y, s + k); } cx /= <f64>N; cy /= <f64>N;
@@ -182,6 +185,8 @@ function solveBody(b: i32, h2: f64, it: i32): void {
     let L = sq(cs, sn); if (L == 0) L = 1; cs /= L; sn /= L;
     for (let k = 0; k < N; k++) { const i = s + k, qx = lf(RX, i), qy = lf(RY, i); sf(X, i, lf(X, i) + beta * (cx + cs * qx - sn * qy - lf(X, i))); sf(Y, i, lf(Y, i) + beta * (cy + sn * qx + cs * qy - lf(Y, i))); }
   }
+  const ab = lf(ABE, b);
+  if (ab > 0) { const ad = lf(ADA, b); for (let k = 0; k < N; k++) { const i = s + k; let nx = lf(X, i) + ab * (lf(AXP, i) - lf(X, i)), ny = lf(Y, i) + ab * (lf(AYP, i) - lf(Y, i)); nx -= ad * (nx - lf(PX, i)); ny -= ad * (ny - lf(PY, i)); sf(X, i, nx); sf(Y, i, ny); } }
 }
 
 function solveGrab(): void {

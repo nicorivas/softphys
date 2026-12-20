@@ -29,14 +29,14 @@ class World {
   }
   _bindViews(V) {
     const F = (n) => V ? V[n] : new Float64Array(CAP_P), I = (n) => V ? V[n] : new Int32Array(CAP_P);
-    for (const n of ['x', 'y', 'px', 'py', 'vx', 'vy', 'w', 'rx', 'ry', 'lam', 'rl']) this[n] = F(n);
+    for (const n of ['x', 'y', 'px', 'py', 'vx', 'vy', 'w', 'rx', 'ry', 'lam', 'rl', 'ax', 'ay']) this[n] = F(n);
     for (const n of ['bid', 'nxt', 'prv']) this[n] = I(n);
     for (const n of ['ct', 'cl', 'cvn', 'cfx', 'cfy']) this[n] = V ? V[n] : new Float64Array(CAP_C);
     for (const n of ['cp', 'ce']) this[n] = V ? V[n] : new Int32Array(CAP_C);
   }
   // otro mundo reclama el kernel: este sigue funcionando en JS con copias de sus datos
   _detach() {
-    for (const n of ['x', 'y', 'px', 'py', 'vx', 'vy', 'w', 'rx', 'ry', 'lam', 'rl', 'bid', 'nxt', 'prv', 'ct', 'cl', 'cvn', 'cfx', 'cfy', 'cp', 'ce']) this[n] = this[n].slice();
+    for (const n of ['x', 'y', 'px', 'py', 'vx', 'vy', 'w', 'rx', 'ry', 'lam', 'rl', 'ax', 'ay', 'bid', 'nxt', 'prv', 'ct', 'cl', 'cvn', 'cfx', 'cfy', 'cp', 'ce']) this[n] = this[n].slice();
     this.k = null; this.Pm = null; this._solidDirty = true;
   }
   _ensure(extra) { if (this.n + extra > this.MP || this.bodies.length >= this.MB) throw new Error('SoftPhys: capacidad agotada (' + this.MP + ' partículas / ' + this.MB + ' cuerpos)'); }
@@ -67,6 +67,20 @@ class World {
     this._solidDirty = true; this.bodies.push(b); return b;
   }
   addSoft(local, x, y, ang = 0, mat, color, spacing = 0.4) { return this._loop(ccw(local), 0, mat, color, x, y, ang, spacing); }
+  /* Membrana: recipiente elástico. Anillo de partículas con el sentido de giro tal que su normal mira hacia DENTRO (horario),
+   * así lo de adentro choca contra ella por un solo lado. Cada partícula tiene un ancla absoluta (ax, ay) a la que vuelve con rigidez
+   * anchorK (0..1, fracción de corrección por paso) y freno anchorDamp; las aristas se estiran según mat.edgeC. Sin área ni gravedad,
+   * y nunca duerme. Las anclas se pueden mover (setAnchors) para que el recipiente nazca, se achique o cambie de forma. */
+  addMembrane(loop, mat, color, spacing = 0.45, anchorK = 0.2, anchorDamp = 0.3) {
+    let pts = loop.map(p => [p[0], p[1]]); if (area2(pts) > 0) pts = pts.reverse();   // horario
+    const rs = resample(pts, spacing); let mx = 0, my = 0; for (const p of rs) { mx += p[0]; my += p[1]; } mx /= rs.length; my /= rs.length;
+    const b = this._loop(pts, 0, Object.assign({ areaC: 1e9, shapeK: 0, damp: 0, density: 0.3, edgeC: 1e-4, friction: 0.1, rest: 0.1 }, mat || {}), color, mx, my, 0, spacing);
+    b.membrane = true; b.gscale = 0; b.anchorK = anchorK; b.anchorDamp = anchorDamp;
+    for (let k = 0; k < b.count; k++) { const i = b.start + k; this.ax[i] = this.x[i]; this.ay[i] = this.y[i]; }
+    return b;
+  }
+  // fn(k, x0, y0) -> [x, y]: nueva ancla de la partícula k (x0, y0 = su ancla actual)
+  setAnchors(b, fn) { for (let k = 0; k < b.count; k++) { const i = b.start + k, r = fn(k, this.ax[i], this.ay[i]); this.ax[i] = r[0]; this.ay[i] = r[1]; } }
   addBall(x, y, R = 1, mat, color) { const n = Math.max(this.ballMin, Math.round(TAU * R / this.ballSpacing)); const p = []; for (let k = 0; k < n; k++) p.push([R * Math.cos(TAU * k / n), R * Math.sin(TAU * k / n)]); return this.addSoft(p, x, y, 0, mat, color, 99); }
   addSolid(worldPts, kinematic = false, mat, pivot) {
     const pts = ccw(worldPts); let mx = 0, my = 0; for (const p of pts) { mx += p[0]; my += p[1]; } mx /= pts.length; my /= pts.length;
@@ -113,7 +127,7 @@ class World {
   wakeNear(b, r) { if (b.kind !== 0) { this.wakeAll(); return; } this.centroid(b); for (const o of this.bodies) if (o.asleep && o.alive) { this.centroid(o); if (hyp(o.cx - b.cx, o.cy - b.cy) < r + 2) this.wake(o); } }
   _updateSleep(dt) {
     if (!this.sleepOn) return;
-    for (const b of this.bodies) { if (!b.alive || b.kind !== 0 || b.asleep) continue;
+    for (const b of this.bodies) { if (!b.alive || b.kind !== 0 || b.asleep || b.membrane) continue;
       let vm = 0, s = b.start; for (let k = 0; k < b.count; k++) { const v = this.vx[s + k] * this.vx[s + k] + this.vy[s + k] * this.vy[s + k]; if (v > vm) vm = v; }
       if (vm < this.sleepV * this.sleepV && !b.onKin && !(this.grab && this.grab.body === b)) { b.sleepAcc += dt; if (b.sleepAcc > this.sleepT) this.sleep(b); } else b.sleepAcc = 0; }
   }
@@ -152,7 +166,8 @@ class World {
     for (let i = 0; i < bs.length; i++) { const b = bs[i], m = b.mat;
       V.start[i] = b.start; V.count[i] = b.count; V.kind[i] = b.kind; V.alive[i] = b.alive ? 1 : 0; V.asleep[i] = b.asleep ? 1 : 0;
       V.edgec[i] = m.edgeC; V.areac[i] = m.areaC; V.beta[i] = 1 - Math.pow(1 - Math.min(0.999, m.shapeK), 1 / S); V.damp[i] = m.damp; V.fric[i] = m.friction; V.rest[i] = m.rest;
-      V.area0[i] = b.area0; V.infl[i] = b.inflate; V.gsc[i] = b.gscale; }
+      V.area0[i] = b.area0; V.infl[i] = b.inflate; V.gsc[i] = b.gscale;
+      V.abeta[i] = b.membrane ? 1 - Math.pow(1 - Math.min(0.999, b.anchorK), 1 / S) : 0; V.adamp[i] = b.membrane ? b.anchorDamp : 0; }
   }
   _substepW(h, last) {
     const V = KERNEL.v;
@@ -212,7 +227,8 @@ class World {
       const wi = w[i], wj = w[j], C = L - b.restLen[k], dl = (-C - ae * lam[i]) / (wi + wj + ae); lam[i] += dl;
       const nx = dx / L, ny = dy / L; x[i] -= wi * dl * nx; y[i] -= wi * dl * ny; x[j] += wj * dl * nx; y[j] += wj * dl * ny;
     }
-    // área (presión)
+    // área (presión); las membranas no tienen
+    if (m.areaC < 1e8) {
     const aa = m.areaC / h2; let A = 0;
     for (let k = 0; k < N; k++) { const i = s + k, j = nxt[i]; A += x[i] * y[j] - x[j] * y[i]; } A *= 0.5;
     let den = aa; const gxs = this._gx || (this._gx = new Float64Array(256)), gys = this._gy || (this._gy = new Float64Array(256));
@@ -222,6 +238,7 @@ class World {
       const dl = (-(A - b.area0 * b.inflate) - aa * b.la) / den; b.la += dl;
       for (let k = 0; k < N; k++) { const i = s + k; x[i] += w[i] * dl * gX[k]; y[i] += w[i] * dl * gY[k]; }
     }
+    }
     // shape matching
     if (beta > 0) {
       let cx = 0, cy = 0; for (let k = 0; k < N; k++) { cx += x[s + k]; cy += y[s + k]; } cx /= N; cy /= N;
@@ -229,6 +246,9 @@ class World {
       const L = hyp(cs, sn) || 1; cs /= L; sn /= L;
       for (let k = 0; k < N; k++) { const i = s + k, qx = this.rx[i], qy = this.ry[i]; x[i] += beta * (cx + cs * qx - sn * qy - x[i]); y[i] += beta * (cy + sn * qx + cs * qy - y[i]); }
     }
+    // anclas (membrana): cada partícula vuelve a su posición objetivo absoluta, con un freno
+    if (b.membrane) { const ab = 1 - Math.pow(1 - Math.min(0.999, b.anchorK), 1 / this.substeps), ad = b.anchorDamp, { ax, ay, px, py } = this;
+      for (let k = 0; k < N; k++) { const i = s + k; let nx = x[i] + ab * (ax[i] - x[i]), ny = y[i] + ab * (ay[i] - y[i]); nx -= ad * (nx - px[i]); ny -= ad * (ny - py[i]); x[i] = nx; y[i] = ny; } }
   }
 
   _solveGrab(h) {
@@ -452,9 +472,9 @@ class World {
   // Componentes de cuerpos blandos del mismo color unidos por contactos reales (>= minN puntos de contacto)
   components(minN = 2, sameColor = true) {
     const par = new Map(); const find = (a) => { let r = a; while (par.get(r) !== r) r = par.get(r); while (par.get(a) !== r) { const n = par.get(a); par.set(a, r); a = n; } return r; };
-    for (const b of this.bodies) if (b.alive && b.kind === 0) par.set(b.id, b.id);
+    for (const b of this.bodies) if (b.alive && b.kind === 0 && !b.membrane) par.set(b.id, b.id);
     for (const e of this.pairs.values()) { if (e.n < minN) continue; if (sameColor && e.a.color !== e.b.color) continue; if (!par.has(e.a.id) || !par.has(e.b.id)) continue; par.set(find(e.a.id), find(e.b.id)); }
-    const groups = new Map(); for (const b of this.bodies) if (b.alive && b.kind === 0) { const r = find(b.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(b); }
+    const groups = new Map(); for (const b of this.bodies) if (b.alive && b.kind === 0 && !b.membrane) { const r = find(b.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(b); }
     return [...groups.values()];
   }
 }
@@ -488,10 +508,10 @@ api.init = async function (src) {
     const ex = KERNEL.inst.exports; ex.init(CAP_P, CAP_B, CAP_C);
     const tab = new Int32Array(ex.memory.buffer, 256, 64), buf = ex.memory.buffer, v = {};
     const f = (n, k, c) => { v[n] = new Float64Array(buf, tab[k], c); }, i32 = (n, k, c) => { v[n] = new Int32Array(buf, tab[k], c); };
-    f('P', 0, 64); for (const [n, k] of [['x', 1], ['y', 2], ['px', 3], ['py', 4], ['vx', 5], ['vy', 6], ['w', 7], ['rx', 8], ['ry', 9], ['lam', 10], ['rl', 11]]) f(n, k, CAP_P);
+    f('P', 0, 64); for (const [n, k] of [['x', 1], ['y', 2], ['px', 3], ['py', 4], ['vx', 5], ['vy', 6], ['w', 7], ['rx', 8], ['ry', 9], ['lam', 10], ['rl', 11], ['ax', 60], ['ay', 61]]) f(n, k, CAP_P);
     for (const [n, k] of [['bid', 12], ['nxt', 13], ['prv', 14]]) i32(n, k, CAP_P);
     i32('cp', 15, CAP_C); i32('ce', 16, CAP_C); for (const [n, k] of [['ct', 17], ['cl', 18], ['cvn', 19], ['cfx', 20], ['cfy', 21]]) f(n, k, CAP_C);
-    for (const [n, k] of [['edgec', 22], ['areac', 23], ['beta', 24], ['damp', 25], ['fric', 26], ['rest', 27], ['area0', 28], ['infl', 29], ['gsc', 30]]) f(n, k, CAP_B);
+    for (const [n, k] of [['edgec', 22], ['areac', 23], ['beta', 24], ['damp', 25], ['fric', 26], ['rest', 27], ['area0', 28], ['infl', 29], ['gsc', 30], ['abeta', 62], ['adamp', 63]]) f(n, k, CAP_B);
     f('kp', 34, CAP_B * 3); for (const [n, k] of [['start', 35], ['count', 36], ['kind', 37], ['alive', 38], ['asleep', 39]]) i32(n, k, CAP_B);
     KERNEL.v = v; return true;
   } catch (e) { KERNEL.inst = null; if (typeof console !== 'undefined') console.warn('SoftPhys: WASM no disponible, uso JS', e); return false; }

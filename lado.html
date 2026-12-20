@@ -40,13 +40,26 @@ const MAT={density:1,edgeC:1e-8,areaC:3e-5,shapeK:0.3,damp:3,friction:0.55,rest:
 // Sin gravedad: muy blandas, casi sin amortiguar, así el contacto dura ~1 s antes de separarse.
 const SOFT={shapeK:0.002,areaC:0.1,damp:0.05,edgeC:1e-3,rest:0.5,friction:0.1};
 const T_A=22,T_B=30,WARN=1.8,DROP_EVERY=2.0,BOOM_V=[0.9,1.1];
-let auto=true,phase,pt,dropT,pend,jar,rounds,curSoft;
+let NOOVER=false,auto=true,phase,pt,dropT,pend,jar,rounds,curSoft,arena=false,cont=null,contT=0,ELASTIC=true,CK=0.05,CD=0.3;
+const CH=H+1.5,SHR_T=12;
+// Contornos del recipiente, en sentido horario desde arriba a la izquierda; todos igual de anchos arriba (por ahí caen las bolas y está la línea de peligro).
+const SHAPES={
+  frasco:[[0,CH],[W,CH],[W,0],[0,0]],
+  embudo:[[0,CH],[W,CH],[W,9],[7,0],[3,0],[0,9]],
+  cuenco:[[0,CH],[W,CH],[W,8],[8.8,4],[7,1.8],[5,1],[3,1.8],[1.2,4],[0,8]],
+  reloj:[[0,CH],[W,CH],[W,12],[7.2,8.5],[7.2,6.5],[W,3],[W,0],[0,0],[0,3],[2.8,6.5],[2.8,8.5],[0,12]],
+  escalon:[[0,CH],[W,CH],[W,0],[4,0],[4,5.5],[0,5.5]],
+};
+let SEQ=['frasco','embudo','cuenco','reloj','escalon'],curShape='frasco',tgtShape='frasco',nextShape='frasco'; // alto del recipiente; segundos finales de la fase B en que se achica
 let seed=987654321;const rnd=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296};
 let world,score,combo,lastPop,over,overT,t,sparks,nextC,rings,nBalls;
 
 function newGame(empty){auto=empty!==true;
   world=new World({});world.ballSpacing=0.45;world.ballMin=9;world.intEvery=2;world.substeps=5;world.iters=3;world.sleepOn=true;world.g=[0,-20];
-  jar=[world.addWall(-2,-1,W+2,-1,2),world.addWall(-1,-1,-1,H+8,2),world.addWall(W+1,-1,W+1,H+8,2)];
+  arena=false;cont=null;contT=0;
+  if(ELASTIC){cont=world.addMembrane([[0,0],[W,0],[W,CH],[0,CH]],{density:0.3,edgeC:1e-4,friction:0.3,rest:0.05},7,0.45,CK,CD);{let L=0,P=[];for(let k=0;k<cont.count;k++){const a=cont.start+k,b=cont.start+(k+1)%cont.count;P.push(L);L+=Math.hypot(world.ax[b]-world.ax[a],world.ay[b]-world.ay[a]);}cont.frac=P.map(v=>v/L);cont.cache={};}curShape=tgtShape=SEQ[0];nextShape=SEQ[1%SEQ.length];jar=[cont];setCont(0);
+    world.addWall(-3,-3,W+3,-3,2);world.addWall(-3,-3,-3,CH+8,2);world.addWall(W+3,-3,W+3,CH+8,2);world.addWall(-3,CH+3,W+3,CH+3,2);} // topes rígidos de seguridad, lejos
+  else jar=[world.addWall(-2,-1,W+2,-1,2),world.addWall(-1,-1,-1,H+8,2),world.addWall(W+1,-1,W+1,H+8,2)];
   score=0;combo=1;lastPop=-9;over=false;overT=0;t=0;sparks=[];rings=[];nBalls=0;queue=[];broken=0;phase='A';pt=0;dropT=1.2;pend=null;rounds=1;curSoft=false;nextC=Math.floor(rnd()*PAL.length);
   noInterp=true;$('over').style.display='none';if(empty!==true)fill();hud();fit();}
 // El frasco empieza lleno: 6 filas dejadas caer y asentadas, sin ningún grupo de 3 hecho.
@@ -73,7 +86,7 @@ function segd(px,py,ax,ay,bx,by){const dx=bx-ax,dy=by-ay,L=dx*dx+dy*dy;let u=L>0
 // Distancia mínima entre el cuerpo b y los demás cuerpos (partículas contra aristas, en ambos sentidos).
 function clearance(b){const X=world.x,Y=world.y;let c=1e9;const reach=(b.r||1)*1.3+3.2;
   for(const o of world.bodies){if(o===b||!o.alive)continue;
-    if(o.kind===0&&Math.hypot(o.cx-b.cx,o.cy-b.cy)>reach+(o.r||1)*1.3)continue;
+    if(o.kind===0&&!o.membrane&&Math.hypot(o.cx-b.cx,o.cy-b.cy)>reach+(o.r||1)*1.3)continue;
     for(let k=0;k<b.count;k++){const i=b.start+k;for(let m=0;m<o.count;m++){const a=o.start+m,q=o.start+(m+1)%o.count;const d=segd(X[i],Y[i],X[a],Y[a],X[q],Y[q]);if(d<c)c=d;}}
     if(o.kind===0)for(let m=0;m<o.count;m++){const q=o.start+m;for(let k=0;k<b.count;k++){const a=b.start+k,z=b.start+(k+1)%b.count;const d=segd(X[q],Y[q],X[a],Y[a],X[z],Y[z]);if(d<c)c=d;}}}
   return c;}
@@ -81,14 +94,15 @@ let MAX_BALLS=48;let R0=0.14,GAIN=1,STEP_MAX=1,DAMPN=1,PRESS=0.6,GAP_M=0.08,VPOS
 let queue=[],broken=0,brokenLog=[];
 // Crea una semilla de color c en (wx,wy). Devuelve la bola, 'espera' si hay otra semilla creciendo cerca, o null si no cabe.
 function make(wx,wy,c){
-  let nb=0;for(const b of world.bodies)if(b.alive&&b.kind===0)nb++;if(nb>=MAX_BALLS)return null; // sin sitio: apretar más solo invierte cuerpos
-  const m=R+0.05,x0=jar?0:-1.1,x1=jar?W:W+1.1,y0=jar?0:-0.7,y1=jar?LINE+3:H+0.7;wx=Math.min(Math.max(wx,x0+m),x1-m);wy=Math.min(Math.max(wy,y0+m),y1-m);
-  for(const b of world.bodies){if(!b.alive||b.kind!==0)continue;
+  let nb=0;for(const b of world.bodies)if(b.alive&&b.kind===0&&!b.membrane)nb++;if(nb>=MAX_BALLS)return null; // sin sitio: apretar más solo invierte cuerpos
+  const m=R+0.05,x0=!arena?0:-1.1,x1=!arena?W:W+1.1,y0=!arena?0:-0.7,y1=!arena?LINE+3:H+0.7;wx=Math.min(Math.max(wx,x0+m),x1-m);wy=Math.min(Math.max(wy,y0+m),y1-m);
+  if(cont&&!world.inside(cont,wx,wy))return null; // fuera del recipiente
+  for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane)continue;
     if(b.seed&&Math.hypot(b.cx-wx,b.cy-wy)<SEED_GAP)return 'espera';
     if(world.inside(b,wx,wy))return null;
     if(Math.hypot(b.cx-wx,b.cy-wy)<CALM_R&&!b.seed&&world._speed(b)>CALM_V)return 'espera'; // una bola veloz cerca la atravesaría mientras es diminuta
     for(let k=0;k<b.count;k++){const i=b.start+k,j=b.start+(k+1)%b.count;if(segd(wx,wy,world.x[i],world.y[i],world.x[j],world.y[j])<MIN_CLEAR)return null;}}
-  for(const w of world.bodies){if(!w.alive||w.kind===0)continue;for(let k=0;k<w.count;k++){const i=w.start+k,j=w.start+(k+1)%w.count;if(segd(wx,wy,world.x[i],world.y[i],world.x[j],world.y[j])<MIN_CLEAR)return null;}}
+  for(const w of world.bodies){if(!w.alive||(w.kind===0&&!w.membrane))continue;for(let k=0;k<w.count;k++){const i=w.start+k,j=w.start+(k+1)%w.count;if(segd(wx,wy,world.x[i],world.y[i],world.x[j],world.y[j])<MIN_CLEAR)return null;}}
   const b=world.addBall(wx,wy,R,Object.assign({},curSoft?Object.assign({},MAT,SOFT):MAT),c);world.grow(b,R0,true);
   b.seed=true;b.gt=0;b.r=R0;b.gscale=0;b.dying=false;b.grpT=0;b.cx=wx;b.cy=wy;
   rings.push({x:wx,y:wy,t:0.35,c:PAL[c]});nBalls++;return b;}
@@ -107,33 +121,46 @@ function runQueue(dt){
 function setPhaseUI(txt,f){$('pht').textContent=txt;$('phi').style.width=(100*Math.min(1,Math.max(0,f)))+'%';}
 function explode(){
   phase='B';pt=0;curSoft=true;
-  if(jar){for(const w of jar)world.remove(w);jar=null;world._solidDirty=true;
+  if(cont){arena=true;nextShape=SEQ[rounds%SEQ.length];tgtShape=nextShape;cont.mat.rest=0.5;cont.mat.friction=0.1;setCont(1);}
+  else if(jar){for(const w of jar)world.remove(w);jar=null;arena=true;world._solidDirty=true;
     const wm={friction:0.1,rest:0.5};
     world.addWall(-2.1,-6,-2.1,H+6,2,wm);world.addWall(W+2.1,-6,W+2.1,H+6,2,wm);world.addWall(-6,-1.7,W+6,-1.7,2,wm);world.addWall(-6,H+1.7,W+6,H+1.7,2,wm);}
   world.g=[0,0];world.sleepOn=false;world.wakeAll();world.vmaxPost=VPOST_B;
   const cx=W/2,cy=6;
-  for(const b of world.bodies){if(!b.alive||b.kind!==0)continue;Object.assign(b.mat,SOFT);
+  for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane)continue;Object.assign(b.mat,SOFT);
     const a=Math.atan2(b.cy-cy,b.cx-cx)+(rnd()-0.5)*0.9,v=BOOM_V[0]+rnd()*(BOOM_V[1]-BOOM_V[0]);
     for(let k=0;k<b.count;k++){world.vx[b.start+k]=Math.cos(a)*v;world.vy[b.start+k]=Math.sin(a)*v;}}
   pend=null;$('msg').style.opacity=0;}
+// Recipiente elástico: u=0 es el frasco, u=1 la arena de bordes de pantalla (un poco más grande); las anclas se mueven entre las dos.
+const AR=[-1.1,-0.7,W+1.1,H+0.7]; // la arena: bordes de pantalla
+const ARENA=[[AR[0],AR[3]],[AR[2],AR[3]],[AR[2],AR[1]],[AR[0],AR[1]]];
+function polyAt(poly,f){let L=0;const n=poly.length,seg=[];for(let i=0;i<n;i++){const a=poly[i],b=poly[(i+1)%n];const d=Math.hypot(b[0]-a[0],b[1]-a[1]);seg.push(d);L+=d;}
+  let d=f*L;for(let i=0;i<n;i++){if(d<=seg[i]||i===n-1){const a=poly[i],b=poly[(i+1)%n],u=seg[i]?Math.min(1,d/seg[i]):0;return [a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u];}d-=seg[i];}}
+// anclas de cada partícula del recipiente para un contorno (misma fracción de perímetro en todos: así se puede pasar de uno a otro)
+function pts(name){if(!cont)return null;if(name==='arena')return cont.cache.arena||(cont.cache.arena=cont.frac.map(f=>polyAt(ARENA,f)));return cont.cache[name]||(cont.cache[name]=cont.frac.map(f=>polyAt(SHAPES[name],f)));}
+// u=0: el contorno destino; u=1: la arena de bordes de pantalla
+function setCont(u){if(!cont)return;contT=u;const A=pts(tgtShape),B=pts('arena');
+  world.setAnchors(cont,(k)=>[A[k][0]+(B[k][0]-A[k][0])*u,A[k][1]+(B[k][1]-A[k][1])*u]);}
 function gravityBack(){
+  arena=false;if(cont){curShape=tgtShape;nextShape=SEQ[rounds%SEQ.length];cont.mat.rest=0.05;cont.mat.friction=0.3;setCont(0);}
   phase='A';pt=0;dropT=1.5;curSoft=false;rounds++;world.g=[0,-20];world.vmaxPost=45;world.sleepOn=true;
-  for(const b of world.bodies)if(b.alive&&b.kind===0)Object.assign(b.mat,MAT);world.wakeAll();}
+  for(const b of world.bodies)if(b.alive&&b.kind===0&&!b.membrane)Object.assign(b.mat,MAT);world.wakeAll();}
 function phases(dt){
   if(!auto)return;pt+=dt;const w=$('warn');
   if(phase==='A'){
-    setPhaseUI('gravedad · ronda '+rounds+' · '+Math.ceil(T_A-pt)+' s',1-pt/T_A);
+    setPhaseUI('ronda '+rounds+' · '+curShape+' · '+Math.ceil(T_A-pt)+' s',1-pt/T_A);
     dropT-=dt;
     if(!pend&&dropT<=0){pend={x:1.3+rnd()*(W-2.6),c:Math.floor(rnd()*PAL.length),t:0.7};}
-    if(pend){pend.t-=dt;if(pend.t<=0){let free=true;for(const b of world.bodies){if(!b.alive||b.kind!==0)continue;if(Math.hypot(b.cx-pend.x,b.cy-(H-1))<2.2){free=false;break;}}
+    if(pend){pend.t-=dt;if(pend.t<=0){let free=true;for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane)continue;if(Math.hypot(b.cx-pend.x,b.cy-(H-1))<2.2){free=false;break;}}
       if(free){const b=world.addBall(pend.x,H-1,R,Object.assign({},MAT),pend.c);b.r=1;b.grpT=0;pend=null;dropT=DROP_EVERY;}else pend.t=0.2;}}
     w.style.opacity=pt>T_A-WARN?1:0;if(pt>T_A-WARN)setPhaseUI('¡se acaba la gravedad!',1);
     if(pt>=T_A){w.style.opacity=0;explode();}}
   else{
-    setPhaseUI('sin gravedad · '+Math.ceil(T_B-pt)+' s',1-pt/T_B);
+    setPhaseUI('sin gravedad · '+Math.ceil(T_B-pt)+' s'+(cont?' · sigue: '+nextShape:''),1-pt/T_B);
     // las bolas muy lentas reciben un empujoncito para que el juego siga moviéndose
-    for(const b of world.bodies){if(!b.alive||b.kind!==0||b.seed||b.dying)continue;
+    for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane||b.seed||b.dying)continue;
       if(rnd()<dt*0.6&&world._speed(b)<0.3){const a=rnd()*TAU;for(let k=0;k<b.count;k++){world.vx[b.start+k]+=Math.cos(a)*0.5;world.vy[b.start+k]+=Math.sin(a)*0.5;}}}
+    if(cont&&pt>T_B-SHR_T){const u=Math.max(0,(T_B-pt)/SHR_T);setCont(u*u*(3-2*u));}
     if(pt>=T_B)gravityBack();}
 }
 // Crece una semilla un paso pequeño (dt) y devuelve; se llama antes de CADA subpaso para que el crecimiento sea continuo, no un salto por cuadro.
@@ -142,7 +169,7 @@ function growSeed(b,dt){b.gt+=dt;const u=Math.min(1,b.gt/GROW_T),rt=R0+(1-R0)*(u
       const cl=clearance(b);
       // control proporcional (no todo-o-nada, que hacía vibrar): avanza una fracción del espacio libre, más el empuje lento PRESS
       const r=Math.max(b.r,Math.min(rt,b.r+Math.min(GAIN*Math.max(cl-GAP_M,0),STEP_MAX)+PRESS*dt));
-      if(DAMPN<1)for(const o of world.bodies){if(o===b||!o.alive||o.kind!==0||o.seed)return;if(Math.hypot(o.cx-b.cx,o.cy-b.cy)<(o.r||1)+b.r+0.5){for(let k=0;k<o.count;k++){world.vx[o.start+k]*=DAMPN;world.vy[o.start+k]*=DAMPN;}}}b.stall=(rt>b.r+0.002&&r-b.r<0.0005)?(b.stall||0)+dt:0;world.grow(b,r/b.r,true);b.r=r;
+      if(DAMPN<1)for(const o of world.bodies){if(o===b||!o.alive||o.kind!==0||o.membrane||o.seed)return;if(Math.hypot(o.cx-b.cx,o.cy-b.cy)<(o.r||1)+b.r+0.5){for(let k=0;k<o.count;k++){world.vx[o.start+k]*=DAMPN;world.vy[o.start+k]*=DAMPN;}}}b.stall=(rt>b.r+0.002&&r-b.r<0.0005)?(b.stall||0)+dt:0;world.grow(b,r/b.r,true);b.r=r;
       if(b.stall>STALL_T){ // no hay más sitio: queda del tamaño que cupo, o se retira si es muy pequeña
         if(b.r>=MIN_R){world.grow(b,1,false);b.seed=false;b.gscale=1;world.wake(b);}else{rings.push({x:b.cx,y:b.cy,t:0.25,c:'#ff5a46'});b.seed=false;world.remove(b);return;}}
       for(let k=0;k<b.count;k++){world.vx[b.start+k]*=0.5;world.vy[b.start+k]*=0.5;}
@@ -157,25 +184,25 @@ function advance(){
   world.step(1/60);logic(1/60);}
 function logic(dt){
   t+=dt;phases(dt);
-  for(const b of world.bodies){if(!b.alive||b.kind!==0)continue;
+  for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane)continue;
     if(b.dying){b.dt+=dt;const u=Math.min(1,b.dt/DIE_T),r=Math.max(0.04,1-u);world.grow(b,r/b.r,true);b.r=r;b.gscale=0.3;
       if(u>=1){burst(b);world.remove(b);}}}
   runQueue(dt);
   // red de seguridad: un cuerpo invertido o con NaN (mancha que tirita) se quita sin puntos
-  for(const b of world.bodies){if(!b.alive||b.kind!==0||b.dying)continue;let A=0;const X=world.x,Y=world.y;
+  for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane||b.dying)continue;let A=0;const X=world.x,Y=world.y;
     for(let k=0;k<b.count;k++){const i=b.start+k,j=b.start+(k+1)%b.count;A+=X[i]*Y[j]-X[j]*Y[i];}
-    const q=A/2/b.area0;if(!isFinite(q)||q<0.2){broken++;brokenLog.push({sd:(()=>{let d=99;for(const o of world.bodies)if(o!==b&&o.alive&&o.kind===0&&o.seed)d=Math.min(d,Math.hypot(o.cx-b.cx,o.cy-b.cy));return +d.toFixed(1)})(),sp:+world._speed(b).toFixed(1),nb:(()=>{let n=0;for(const o of world.bodies)if(o!==b&&o.alive&&o.kind===0&&Math.hypot(o.cx-b.cx,o.cy-b.cy)<2.6)n++;return n})(),ph:phase,seed:!!b.seed,r:+(b.r||0).toFixed(2),age:+b.age.toFixed(2),q:+q.toFixed(2),soft:curSoft});if(isFinite(b.cx))burst(b);b.seed=false;world.remove(b);}}
+    const q=A/2/b.area0;if(!isFinite(q)||q<0.2){broken++;brokenLog.push({sd:(()=>{let d=99;for(const o of world.bodies)if(o!==b&&o.alive&&o.kind===0&&!o.membrane&&o.seed)d=Math.min(d,Math.hypot(o.cx-b.cx,o.cy-b.cy));return +d.toFixed(1)})(),sp:+world._speed(b).toFixed(1),nb:(()=>{let n=0;for(const o of world.bodies)if(o!==b&&o.alive&&o.kind===0&&Math.hypot(o.cx-b.cx,o.cy-b.cy)<2.6)n++;return n})(),ph:phase,seed:!!b.seed,r:+(b.r||0).toFixed(2),age:+b.age.toFixed(2),q:+q.toFixed(2),soft:curSoft});if(isFinite(b.cx))burst(b);b.seed=false;world.remove(b);}}
   // grupos: mismo color, en contacto real, al menos MIN_GROUP, sostenidos HOLD segundos
   const comps=world.components(2,true);const mark=new Set();
   for(const g0 of comps){const g=g0.filter(b=>!b.seed&&!b.dying);if(g.length<MIN_GROUP)continue;
     for(const b of g){b.grpT=(b.grpT||0)+dt;b.inG=g.length;mark.add(b);}
     if(g.every(b=>b.grpT>=HOLD))pop(g);}
-  for(const b of world.bodies)if(b.alive&&b.kind===0&&!mark.has(b)){b.grpT=0;b.inG=0;}
+  for(const b of world.bodies)if(b.alive&&b.kind===0&&!b.membrane&&!mark.has(b)){b.grpT=0;b.inG=0;}
   // fin: bolas quietas por encima de la línea
-  let hot=false;if(phase==='A')for(const b of world.bodies){if(!b.alive||b.kind!==0||b.seed||b.dying)continue;
+  let hot=false;if(phase==='A')for(const b of world.bodies){if(!b.alive||b.kind!==0||b.membrane||b.seed||b.dying)continue;
     if(b.cy+0.8>LINE&&(b.asleep||world._speed(b)<1.2)){hot=true;break;}}
   overT=hot?overT+dt:Math.max(0,overT-dt*2);
-  if(overT>1.6&&!over){over=true;$('osc').textContent=score+' puntos';$('over').style.display='flex';}
+  if(overT>1.6&&!over&&!NOOVER){over=true;$('osc').textContent=score+' puntos';$('over').style.display='flex';}
   if(t-lastPop>1.6&&combo>1){combo=1;$('combo').style.opacity=0;}
   for(const s of sparks){s.x+=s.vx*dt;s.y+=s.vy*dt;s.vy-=15*dt;s.t-=dt;}sparks=sparks.filter(s=>s.t>0);
   for(const r of rings)r.t-=dt;rings=rings.filter(r=>r.t>0);
@@ -201,14 +228,15 @@ function draw(){
   const cw=cv.clientWidth,ch=cv.clientHeight;ctx.setTransform(dpr,0,0,dpr,0,0);
   const bg=ctx.createLinearGradient(0,0,0,ch);bg.addColorStop(0,'#1a2036');bg.addColorStop(1,'#10131f');ctx.fillStyle=bg;ctx.fillRect(0,0,cw,ch);
   // frasco
-  if(jar){const a=toS(0,H+3),b2=toS(W,0);ctx.fillStyle='#ffffff08';ctx.fillRect(a[0],a[1],b2[0]-a[0],b2[1]-a[1]);}
+  if(jar&&!cont){const a=toS(0,H+3),b2=toS(W,0);ctx.fillStyle='#ffffff08';ctx.fillRect(a[0],a[1],b2[0]-a[0],b2[1]-a[1]);}
   // línea de peligro
   if(phase==='A'){const l0=toS(0,LINE),l1=toS(W,LINE);ctx.setLineDash([8,6]);ctx.lineWidth=2;ctx.strokeStyle=overT>0?`rgba(255,90,70,${0.5+0.5*Math.sin(t*14)})`:'#ff5a4655';ctx.beginPath();ctx.moveTo(l0[0],l0[1]);ctx.lineTo(l1[0],l1[1]);ctx.stroke();ctx.setLineDash([]);}
   // paredes (solo el frasco; los bordes de pantalla no se dibujan)
-  if(jar)for(const w of jar){if(!w.alive)continue;ctx.beginPath();for(let k=0;k<w.count;k++){const q=toS(IX[w.start+k],IY[w.start+k]);k?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);}ctx.closePath();ctx.fillStyle='#2b3350';ctx.fill();ctx.strokeStyle='#5b678f';ctx.lineWidth=2;ctx.stroke();}
+  if(cont){ctx.beginPath();for(let k=0;k<cont.count;k++){const q=toS(IX[cont.start+k],IY[cont.start+k]);k?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);}ctx.closePath();ctx.fillStyle='#ffffff08';ctx.fill();ctx.strokeStyle='#5b678f';ctx.lineWidth=4;ctx.lineJoin='round';ctx.stroke();}
+  else if(jar)for(const w of jar){if(!w.alive)continue;ctx.beginPath();for(let k=0;k<w.count;k++){const q=toS(IX[w.start+k],IY[w.start+k]);k?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);}ctx.closePath();ctx.fillStyle='#2b3350';ctx.fill();ctx.strokeStyle='#5b678f';ctx.lineWidth=2;ctx.stroke();}
   if(pend){const q=toS(pend.x,H-1);ctx.globalAlpha=0.35+0.3*Math.sin(t*20);ctx.fillStyle=PAL[pend.c];ctx.beginPath();ctx.arc(q[0],q[1],view.s*0.55,0,TAU);ctx.fill();ctx.globalAlpha=1;}
   for(const r of rings){const q=toS(r.x,r.y);ctx.strokeStyle=r.c;ctx.globalAlpha=r.t/0.35;ctx.lineWidth=3;ctx.beginPath();ctx.arc(q[0],q[1],(1-r.t/0.35)*view.s*1.4+4,0,TAU);ctx.stroke();ctx.globalAlpha=1;}
-  for(const bd of world.bodies){if(!bd.alive||bd.kind!==0)continue;
+  for(const bd of world.bodies){if(!bd.alive||bd.kind!==0||bd.membrane)continue;
     bodyPath(bd);ctx.fillStyle=PAL[bd.color];ctx.globalAlpha=bd.dying?0.85:1;ctx.fill();ctx.globalAlpha=1;
     ctx.lineWidth=bd.inG?3:1.5;ctx.strokeStyle=bd.inG?'#fff':'#0007';ctx.stroke();
     let mx=0,my=0;for(let k=0;k<bd.count;k++){mx+=IX[bd.start+k];my+=IY[bd.start+k];}const c=toS(mx/bd.count,my/bd.count),rr=view.s*Math.max(bd.r||1,0.2);
@@ -231,6 +259,6 @@ function frame(now){const dt=Math.min(0.05,(now-last)/1000);last=now;acc+=dt;let
   draw();if(!window.__manual)requestAnimationFrame(frame);}
 resize();
 SoftPhys.init().then(ok=>{newGame();window.__lado.ready=true;window.__lado.ok=ok;requestAnimationFrame(frame);});
-window.__lado={ready:false,frame:now=>frame(now),setInterp:v=>{useInterp=v;},probe:id=>{const b=id?world.bodies.find(q=>q.id===id&&q.alive):world.bodies.find(q=>q.alive&&q.kind===0&&!q.seed);return b?[IX[b.start],IY[b.start],b.id]:null;},resetClock:t0=>{last=t0;acc=ACC0;},setSoft:o=>Object.assign(SOFT,o),setMax:n=>{MAX_BALLS=n;},setPress:p=>{PRESS=p;},setGain:v=>{GAIN=v;},setVSeed:v=>{VPOST_SEED=v;},setStepMax:v=>{STEP_MAX=v;},setDampN:v=>{DAMPN=v;},setMinClear:v=>{MIN_CLEAR=v;},setGap:v=>{GAP_M=v;},setVB:v=>{VPOST_B=v;if(phase==='B')world.vmaxPost=v;},setR0:v=>{R0=v;},get brokenLog(){return brokenLog},explode,gravityBack,get world(){return world},spawn,step:n=>{for(let i=0;i<n;i++)advance();},state:()=>({broken,queued:queue.length,phase,pt:+pt.toFixed(1),score,combo,over,balls:world.bodies.filter(b=>b.alive&&b.kind===0).length,wasm:!!world.k,nextC}),draw,setNext:c=>{nextC=c;},newGame};
+window.__lado={ready:false,frame:now=>frame(now),setInterp:v=>{useInterp=v;},probe:id=>{const b=id?world.bodies.find(q=>q.id===id&&q.alive):world.bodies.find(q=>q.alive&&q.kind===0&&!q.membrane&&!q.seed);return b?[IX[b.start],IY[b.start],b.id]:null;},resetClock:t0=>{last=t0;acc=ACC0;},setSoft:o=>Object.assign(SOFT,o),setMax:n=>{MAX_BALLS=n;},setPress:p=>{PRESS=p;},setGain:v=>{GAIN=v;},setVSeed:v=>{VPOST_SEED=v;},setStepMax:v=>{STEP_MAX=v;},setDampN:v=>{DAMPN=v;},setMinClear:v=>{MIN_CLEAR=v;},setCont:u=>setCont(u),setSeq:q=>{SEQ=q;curShape=tgtShape=q[0];nextShape=q[1%q.length];if(cont)setCont(0);},get shapes(){return [curShape,tgtShape,nextShape]},noOver:v=>{NOOVER=v;},setElastic:(on,k,d)=>{ELASTIC=on;if(k!=null)CK=k;if(d!=null)CD=d;},get cont(){return cont},setGap:v=>{GAP_M=v;},setVB:v=>{VPOST_B=v;if(phase==='B')world.vmaxPost=v;},setR0:v=>{R0=v;},get brokenLog(){return brokenLog},explode,gravityBack,get world(){return world},spawn,step:n=>{for(let i=0;i<n;i++)advance();},state:()=>({broken,queued:queue.length,phase,pt:+pt.toFixed(1),score,combo,over,balls:world.bodies.filter(b=>b.alive&&b.kind===0&&!b.membrane).length,wasm:!!world.k,nextC}),draw,setNext:c=>{nextC=c;},newGame};
 })();
 </script></body></html>
